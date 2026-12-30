@@ -1,0 +1,10 @@
+__pycache__/
+games/
+*.bak
+*.dim
+*.xdf
+*.hdm
+*.2hd
+*.XDF
+材料/*
+!材料/ここに材料を置く.txt

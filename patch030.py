@@ -12,7 +12,7 @@
 import sys, os, io, json, gzip, hashlib, argparse, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import x68fs, lzh, relpack, float2p030, byfile
+import x68fs, lzh, lzx, bup, relpack, float2p030, byfile
 EXT = ('.dim', '.xdf', '.hdm', '.2hd')
 VIRUS = bytes.fromhex('43f900002000323c9070243c03000001263c00000400')      # 起動セクタ感染型ウイルスの印
 md5 = lambda b: hashlib.md5(bytes(b)).hexdigest()
@@ -72,7 +72,7 @@ class Patcher:
         self.D = data; self.M = mats; self.U = data['unit']; self.cache = {}; self.DER = data.get('derived', {}); self.GEN = data['generated']; self.img = None; self.own = None; self.others = {}
         self.gsize = {data['materials'][m]['size'] for m in self.GEN.values()}
     def open(self, path):
-        """これから当てるイメージ"""
+        """これから当てるイメージ。他の方の差分（BFD）は、このイメージの中のファイルに当てる"""
         self.img = path
         for k in [k for k in self.cache if k in self.DER or k in self.GEN]: del self.cache[k]
         self.own = None
@@ -89,7 +89,7 @@ class Patcher:
     def mat(self, mid):
         if mid in self.cache: return self.cache[mid]
         if mid in self.DER:
-            e = self.DER[mid]; b = None             # make は relpack か copy
+            e = self.DER[mid]; b = None
             if e.get('make') == 'relpack':          # イメージの中のプログラムの再配置表を詰めたもの（ディスクの空きが足りないとき）
                 try:
                     b = relpack.pack(x68fs.Img(self.img).read(e['from']))
@@ -102,6 +102,16 @@ class Patcher:
                     if md5(b) != e['md5']: b = None
                 except Exception: b = None
                 self.cache[mid] = b; return b
+            bfd = self.mat(e['bfd'])
+            if bfd is not None:
+                try:
+                    # 差分を当てる元のファイルは、ふつうはこのイメージの中。別のディスクにあるときは、同じフォルダからそのディスクを探す
+                    src = self.others.get(e['disk']) if e.get('disk') else self.img
+                    b = x68fs.Img(src).read(e['from'])
+                    if e.get('unlzx'): b = lzx.unpack(b)          # LZX で圧縮されたプログラムは、展開してから当てる
+                    b = bup.apply(b, bfd, index=e['index'], strict=False)
+                    if md5(b) != e['md5']: b = None
+                except Exception: b = None
         elif mid in self.D['generated']:
             m = self.D['materials'][self.D['generated'][mid]]          # 材料を自作の差分で書き換えたもの（float2p）
             src = self.M.by.get(m['md5']) or self.inside(m)
@@ -113,9 +123,11 @@ class Patcher:
         out = []
         for m in rec['mats']:
             if self.mat(m) is None:
-                if m in self.DER:          # @：別のディスクが見つからない　!：イメージの中のファイルが対象の版と違う
-                    out.append(('@' if self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others else '!') + m)
-                else: out.append(self.D['generated'].get(m, m))
+                if m in self.DER and 'bfd' not in self.DER[m]: out.append(('@' if self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others else '!') + m); continue
+                base = self.DER[m]['bfd'] if m in self.DER else self.D['generated'].get(m, m)
+                if m in self.DER and self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others: base = '@' + m          # 元のファイルがあるディスクが見つからない
+                elif m in self.DER and self.mat(base) is not None: base = '!' + m          # 差分はあるのに当たらない
+                out.append(base)
         return sorted(set(out))
     def apply(self, rec, body):
         U = self.U; out = bytearray(len(body))
@@ -175,7 +187,7 @@ def main():
     a = ap.parse_args(); D = load()
     if a.list:
         for name, rec in D['disks'].items():
-            ms = sorted({D['materials'][D['generated'].get(m, m)]['src'] for m in rec['mats'] if m not in D['derived']})
+            ms = sorted({D['materials'][D.get('derived', {}).get(m, {}).get('bfd') or D['generated'].get(m, m)]['src'] for m in rec['mats'] if not D.get('derived', {}).get(m, {}).get('make')})
             print('%s\n    分類：%s\n    材料：%s' % (name, rec['kind'], '、'.join(ms) or 'なし'))
         return 0
     if not a.folder or not os.path.isdir(a.folder): ap.error('イメージのフォルダを指定してください')

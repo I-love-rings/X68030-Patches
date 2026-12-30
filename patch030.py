@@ -235,9 +235,11 @@ def main():
         if keep_boot and VIRUS in body[:0x3000]: print('注意：起動セクタにウイルスの印があります（このパッチは起動セクタを書き換えません）：', p)
         if a.dry_run: print('当てられる：', p + (memo if hit else '')); done += 1; continue
         bak = p + '.bak'
-        if os.path.exists(bak): print('控え %s がもうあるので、当てません' % bak); continue
-        os.rename(p, bak)
-        with open(p, 'wb') as f: f.write(head + new)
+        if os.path.exists(bak) and not rec.get('up'): print('控え %s がもうあるので、当てません' % bak); continue
+        tmp = p + '.tmp'
+        with open(tmp, 'wb') as f: f.write(head + new)
+        if not os.path.exists(bak): os.rename(p, bak)
+        os.replace(tmp, p)          # up：前の版のパッチを当てたディスクの更新。最初に残した控え（元のディスク）はそのまま使う
         print('当てた：%s（元は %s）%s' % (p, os.path.basename(bak), '\n    ' + memo + (' 変わっていたファイルは、そのまま残しました' if hit[3] else '') if hit else '')); done += 1
     print('\n%s %d 個、適用済み %d 個、材料が足りない %d 個' % ('当てられる' if a.dry_run else '当てた', done, skip, lack))
     if need:

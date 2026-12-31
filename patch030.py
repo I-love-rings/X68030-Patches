@@ -9,11 +9,10 @@
 #
 # 必要なもの：Python 3.8 以上（追加のライブラリは要らない）。
 # このパッチ集には、ゲーム本体・Human68k・ドライバは入っていない。要るものは利用者が「材料」フォルダに置く（README を参照）。
-# 他の方が作ったパッチは、配布が認められているものだけを「同梱パッチ」フォルダに入れてある。
 import sys, os, io, json, gzip, hashlib, argparse, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import x68fs, lzh, lzx, lzpack, d30p, bup, relpack, float2p030, byfile
+import x68fs, lzh, lzx, lzpack, relpack, float2p030, byfile
 EXT = ('.dim', '.xdf', '.hdm', '.2hd')
 VIRUS = bytes.fromhex('43f900002000323c9070243c03000001263c00000400')      # 起動セクタ感染型ウイルスの印
 md5 = lambda b: hashlib.md5(bytes(b)).hexdigest()
@@ -73,7 +72,7 @@ class Patcher:
         self.D = data; self.M = mats; self.U = data['unit']; self.cache = {}; self.DER = data.get('derived', {}); self.GEN = data['generated']; self.img = None; self.own = None; self.others = {}
         self.gsize = {data['materials'][m]['size'] for m in self.GEN.values()}
     def open(self, path):
-        """これから当てるイメージ。他の方の差分（BFD）は、このイメージの中のファイルに当てる"""
+        """これから当てるイメージ"""
         self.img = path
         for k in [k for k in self.cache if k in self.DER or k in self.GEN]: del self.cache[k]
         self.own = None
@@ -91,9 +90,12 @@ class Patcher:
         if mid in self.cache: return self.cache[mid]
         if mid in self.DER:
             e = self.DER[mid]; b = None
-            if e.get('make') in ('relpack', 'lzpack'):          # イメージの中のプログラムの再配置表を詰めたもの、圧縮したもの（ディスクの空きが足りないとき）
+            if e.get('make') in ('relpack', 'lzpack', 'edit'):          # イメージの中のプログラムを直したもの、再配置表を詰めたもの、圧縮したもの（ディスクの空きが足りないとき）
                 try:
-                    b = {'relpack': relpack, 'lzpack': lzpack}[e['make']].pack(x68fs.Img(self.img).read(e['from']))
+                    b = x68fs.Img(self.img).read(e['from'])
+                    if e.get('unlzx'): b = lzx.unpack(b)          # LZX で圧縮されたプログラムは、展開してから直す
+                    for o, h in e.get('edits', []): h = bytes.fromhex(h); b = b[:o] + h + b[o + len(h):]
+                    if e['make'] != 'edit': b = {'relpack': relpack, 'lzpack': lzpack}[e['make']].pack(b)
                     if md5(b) != e['md5']: b = None
                 except Exception: b = None
                 self.cache[mid] = b; return b
@@ -103,17 +105,6 @@ class Patcher:
                     if md5(b) != e['md5']: b = None
                 except Exception: b = None
                 self.cache[mid] = b; return b
-            bfd = self.mat(e['bfd'])
-            if bfd is not None:
-                try:
-                    # 差分を当てる元のファイルは、ふつうはこのイメージの中。別のディスクにあるときは、同じフォルダからそのディスクを探す
-                    src = self.others.get(e['disk']) if e.get('disk') else self.img
-                    b = x68fs.Img(src).read(e['from'])
-                    if e.get('unlzx'): b = lzx.unpack(b)          # LZX で圧縮されたプログラムは、展開してから当てる
-                    a = b; b = bup.apply(b, bfd, index=e['index'], strict=False)
-                    if 'd30' in e: b = d30p.make(a, b, [(o, bytes.fromhex(h)) for o, h in e['d30']])          # 起動のときに当てる差分の形にする
-                    if md5(b) != e['md5']: b = None
-                except Exception: b = None
         elif mid in self.D['generated']:
             m = self.D['materials'][self.D['generated'][mid]]          # 材料を自作の差分で書き換えたもの（float2p）
             src = self.M.by.get(m['md5']) or self.inside(m)
@@ -125,11 +116,8 @@ class Patcher:
         out = []
         for m in rec['mats']:
             if self.mat(m) is None:
-                if m in self.DER and 'bfd' not in self.DER[m]: out.append(('@' if self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others else '!') + m); continue
-                base = self.DER[m]['bfd'] if m in self.DER else self.D['generated'].get(m, m)
-                if m in self.DER and self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others: base = '@' + m          # 元のファイルがあるディスクが見つからない
-                elif m in self.DER and self.mat(base) is not None: base = '!' + m          # 差分はあるのに当たらない
-                out.append(base)
+                if m in self.DER: out.append(('@' if self.DER[m].get('disk') and self.DER[m]['disk'] not in self.others else '!') + m)
+                else: out.append(self.D['generated'].get(m, m))
         return sorted(set(out))
     def apply(self, rec, body):
         U = self.U; out = bytearray(len(body))
@@ -189,8 +177,7 @@ def main():
     a = ap.parse_args(); D = load()
     if a.list:
         for name, rec in D['disks'].items():
-            ms = [D['materials'][D.get('derived', {}).get(m, {}).get('bfd') or D['generated'].get(m, m)] for m in rec['mats'] if not D.get('derived', {}).get(m, {}).get('make')]
-            ms = sorted({m['src'] for m in ms if not m.get('bundled')})
+            ms = sorted({D['materials'][D['generated'].get(m, m)]['src'] for m in rec['mats'] if m not in D.get('derived', {})})
             print('%s\n    分類：%s\n    材料：%s' % (name, rec['kind'], '、'.join(ms) or 'なし'))
         return 0
     if not a.folder or not os.path.isdir(a.folder): ap.error('イメージのフォルダを指定してください')
@@ -212,7 +199,6 @@ def main():
     want = {m['md5'] for m in D['materials'].values()}
     near = Near(D)
     sizes = {m['size'] for m in D['materials'].values()}; M = Materials(a.materials, want, sizes)
-    M.by.update(Materials(os.path.join(HERE, '同梱パッチ'), want, sizes).by)          # 配布が認められていて、このパッチ集に入れてあるもの
     P = Patcher(D, M)
     done = skip = lack = 0; need = {}
     # 別のディスクの中のファイルを使うタイトルのために、フォルダの中のイメージを中身で引けるようにしておく

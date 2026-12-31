@@ -208,6 +208,7 @@ def main():
     by_orig = {}
     for r in recs: by_orig.setdefault(r['orig_tail'], []).append(r)
     by_new = {k for r in recs for k in [r['new_tail']] + r.get('old_tails', [])}          # old_tails：前の版のパッチ集で当てたもの
+    stale = {k for r in recs for k in r.get('stale', [])}          # stale：もっと前の版で当てたもので、そのまま更新できないもの
     want = {m['md5'] for m in D['materials'].values()}
     near = Near(D)
     sizes = {m['size'] for m in D['materials'].values()}; M = Materials(a.materials, want, sizes)
@@ -226,6 +227,7 @@ def main():
         except OSError as e: print('読めない：', p, e); continue
         key = md5(body[1024:])
         if key in by_new and key not in by_orig: print('適用済み：', p); skip += 1; continue
+        if key in stale and key not in by_orig: print('前の版のパッチが当たっています。控え（.bak）から元に戻して、当て直してください：', p); skip += 1; continue
         cand = [r for r in by_orig.get(key, []) if r['len'] == len(body)]; hit = None
         if not cand:
             hit = near.look(p, len(body))
@@ -244,6 +246,7 @@ def main():
             for m in miss: need[m] = D['materials'][m]
             continue
         new = P.apply(rec, body)
+        if rec.get('byf') and not hit: hit = ('', '', key, []); memo = '（ファイル単位）'          # 組み立てた結果の md5 を持たない手順
         if hit:          # ファイル単位で当てる
             try: new = byfile.apply(p, rec['f'], new[:1024], P.mat)
             except byfile.Cannot as e: print('当てられない：%s%s\n    %s' % (p, memo, e)); continue
